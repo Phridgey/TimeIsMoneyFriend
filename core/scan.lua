@@ -236,8 +236,13 @@ function wait_for_list_results()
 		if last_update and GetTime() - last_update > 5 then
 			return true
 		end
+		-- without sellers' names, still wait (up to a second) for the items themselves:
+		-- items the game hasn't seen before arrive a moment after the first update
+		if ignore_owner and last_update and GetTime() - last_update > 1 then
+			return true
+		end
 		-- short circuiting order important, owner_data_complete must be called iif an update has happened.
-		if updated and (ignore_owner or owner_data_complete()) then
+		if updated and (ignore_owner and item_data_complete() or not ignore_owner and owner_data_complete()) then
 			return true
 		end
 		updated = false
@@ -249,6 +254,19 @@ function wait_for_list_results()
 			return accept_results()
 		end
 	end)
+end
+
+function item_data_complete()
+	local n = GetNumAuctionItems('list')
+	for i = 1, n do
+		local link = GetAuctionItemLink('list', i)
+		if not link then return false end
+		local name = GetAuctionItemInfo('list', i)
+		if not name then return false end
+		local _, _, id = strfind(link, 'item:(%d+)')
+		if id and not GetItemInfo(tonumber(id)) then return false end
+	end
+	return true
 end
 
 function owner_data_complete()

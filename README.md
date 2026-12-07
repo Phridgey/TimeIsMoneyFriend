@@ -27,6 +27,20 @@ vendor spending (repairs, reagents) and items bought, each with a colour toggle,
 day ranges and a net total. **`/timf ledger`** opens the Ledger and Trades tabs anywhere,
 away from the auction house (type it again to close).
 
+**Accounts in the Ledger** – each WoW account keeps its own ledger. With every WoW
+window closed, run `tools\SyncLedger.bat` (copy both files from `tools` into your WoW
+folder first): it copies each account's ledger into the others, so the **Accounts** button
+on the Ledger tab can show any mix of your accounts. Each file is backed up first.
+
+**Scans** – the *Scans* button on the Search tab opens a buying panel; the button at its top
+right switches between the **Disenchant scan** (green and blue gear by level band) and the
+**Herb scan** (Dreamfoil, Mountain Silversage, Gromsblood, Plaguebloom, Firebloom, Black
+Lotus). Set a budget and a highest price per line, and order the lines with ^ and v:
+*Scan & Buy* searches one line at a time from the top and buys everything at or under its
+price while the budget lasts. After a scan, the *Lowest* column shows the cheapest one
+left and what share of your price it is. Shift-click *Scans* for the older disenchant scan
+that only lists what it finds.
+
 **Trades tab** – every item you traded, and groups such as *Level 56-60 green armour*;
 tick them to graph the lowest auction house price per day with your own purchase and
 sale prices and the quantities bought and sold.

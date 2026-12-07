@@ -11,7 +11,8 @@
     o  traded out  gold you gave another player in a trade
     v  vendor in   gold from selling to a vendor (one line per visit)
     w  vendor out  gold spent at a vendor: repairs, reagents, buyback (one line per visit)
-  AuxStatsDB.events holds "time;kind;count;copper;item name" strings.
+  AuxStatsDB.events holds "time;kind;count;copper;item name;character" strings (lines from
+  before characters were recorded have no character).
   (Plain file, not an aux module; it was a separate loader addon before.)
 ]]
 
@@ -24,8 +25,9 @@ local db
 ------------------------------------------------------------------------------
 local function Add(kind, name, n, copper)
   if not db then return end
-  table.insert(db.events, string.format("%d;%s;%d;%d;%s", time(), kind, math.floor(n or 0),
-    math.floor(copper or 0), name or "?"))
+  -- the character's name goes last, so the Ledger can show some characters only
+  table.insert(db.events, string.format("%d;%s;%d;%d;%s;%s", time(), kind, math.floor(n or 0),
+    math.floor(copper or 0), (string.gsub(name or "?", ";", ",")), UnitName("player") or ""))
 end
 AuxStats_Add = Add   -- for testing
 

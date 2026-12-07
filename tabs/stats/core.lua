@@ -37,22 +37,87 @@ function M.db()
 	return db
 end
 
--- parsed events, oldest first: {t=, k=, n=, g=, name=}
+-- parsed events, oldest first: {t=, k=, n=, g=, name=, acct=}
+-- Each WoW account keeps its own ledger. SyncLedger.bat (run with the game closed) copies the
+-- other accounts' lines into db().imported[account] and writes this account's name into
+-- db().account, so the Ledger can show several accounts.
+local function parse(line, acct, out)
+	local _, _, t, k, n, g, rest = strfind(line, '^(%d+);(%a);(%-?%d+);(%-?%d+);(.*)$')
+	if t then
+		local name = rest
+		local _, _, a = strfind(rest, '^([^;]*);[^;]*$')   -- newer lines end with the character
+		if a then name = a end
+		tinsert(out, {t = tonumber(t), k = k, n = tonumber(n), g = tonumber(g), name = name, acct = acct})
+	end
+end
+
 do
-	local parsed, parsed_n = {}, -1
-	function M.events()
+	local parsed, parsed_key = {}, nil
+	local shown_list, shown_key
+
+	function M.own_account() return db().account or '' end
+
+	function M.all_events()
 		local list = db().events
-		if parsed_n ~= getn(list) then
+		local key = getn(list)
+		for acct, lines in pairs(db().imported or {}) do key = key .. ';' .. acct .. getn(lines) end
+		if parsed_key ~= key then
 			parsed = {}
-			for i = 1, getn(list) do
-				local _, _, t, k, n, g, name = strfind(list[i], '^(%d+);(%a);(%-?%d+);(%-?%d+);(.*)$')
-				if t then
-					tinsert(parsed, {t = tonumber(t), k = k, n = tonumber(n), g = tonumber(g), name = name})
+			local own = own_account()
+			for i = 1, getn(list) do parse(list[i], own, parsed) end
+			for acct, lines in pairs(db().imported or {}) do
+				if acct ~= own then
+					for i = 1, getn(lines) do parse(lines[i], acct, parsed) end
 				end
 			end
-			parsed_n = getn(list)
+			table.sort(parsed, function(x, y) return x.t < y.t end)
+			parsed_key = key
+			shown_key = nil
 		end
 		return parsed
+	end
+
+	-- accounts left out of the Ledger and Trades tabs (db().accts_off[name] = true)
+	function M.acct_on(acct)
+		local off = db().accts_off
+		return not (off and off[acct])
+	end
+	function M.set_acct(acct, on)
+		db().accts_off = db().accts_off or {}
+		db().accts_off[acct] = (not on) or nil
+		shown_key = nil
+	end
+
+	-- this account first, then the others
+	function M.accounts()
+		local own = own_account()
+		local list = {}
+		for acct in pairs(db().imported or {}) do
+			if acct ~= own then tinsert(list, acct) end
+		end
+		table.sort(list)
+		tinsert(list, 1, own)
+		return list
+	end
+
+	-- the events of the accounts ticked
+	function M.events()
+		local all = all_events()
+		local key = parsed_key
+		for acct in pairs(db().accts_off or {}) do key = key .. ';-' .. acct end
+		if shown_key ~= key then
+			local off = db().accts_off
+			if not off or not next(off) then
+				shown_list = all
+			else
+				shown_list = {}
+				for _, e in ipairs(all) do
+					if not off[e.acct] then tinsert(shown_list, e) end
+				end
+			end
+			shown_key = key
+		end
+		return shown_list
 	end
 end
 
@@ -154,11 +219,112 @@ end
 
 function tab.OPEN()
 	frame:Show()
+	chars_label()
 	draw()
 end
 
 function tab.CLOSE()
 	frame:Hide()
+	if chars_window then chars_window:Hide() end
+end
+
+------------------------------------------------------------------------------
+-- accounts to include
+------------------------------------------------------------------------------
+local function acct_text(acct)
+	if acct == own_account() then
+		return (acct == '' and 'This account' or acct) .. '  |cff888888(logged in)|r'
+	end
+	return acct
+end
+
+function M.chars_label()
+	if not chars_button then return end
+	local list = accounts()
+	local on = 0
+	for _, a in ipairs(list) do if acct_on(a) then on = on + 1 end end
+	chars_button:SetText(on == getn(list) and 'Accounts: all' or format('Accounts: %d of %d', on, getn(list)))
+end
+
+function M.toggle_chars()
+	if not chars_window then
+		local w = CreateFrame('Frame', 'TIMFLedgerCharacters', UIParent)
+		chars_window = w
+		w:Hide()
+		gui.set_window_style(w)
+		w:SetFrameStrata('DIALOG')
+		w:SetToplevel(true)
+		w:SetMovable(true)
+		w:EnableMouse(true)
+		w:RegisterForDrag('LeftButton')
+		w:SetScript('OnDragStart', function() this:StartMoving() end)
+		w:SetScript('OnDragStop', function() this:StopMovingOrSizing() end)
+		w:SetWidth(240)
+		w:SetPoint('TOPLEFT', aux.frame, 'TOPRIGHT', 6, 0)
+		tinsert(UISpecialFrames, 'TIMFLedgerCharacters')
+		local title = gui.label(w, gui.font_size.medium)
+		title:SetPoint('TOPLEFT', 10, -8)
+		title:SetText('Accounts to include')
+		w.note = gui.label(w, gui.font_size.small)
+		w.note:SetWidth(220)
+		w.note:SetJustifyH('LEFT')
+		w.note:SetTextColor(.6, .6, .6)
+		w.note:SetText('Other accounts are as of the last SyncLedger (run it with the game closed).')
+		local close = gui.button(w, gui.font_size.small)
+		close:SetPoint('BOTTOMRIGHT', -8, 8)
+		gui.set_size(close, 60, 22)
+		close:SetText('Close')
+		close:SetScript('OnClick', function() chars_window:Hide() end)
+		local all = gui.button(w, gui.font_size.small)
+		all:SetPoint('RIGHT', close, 'LEFT', -5, 0)
+		gui.set_size(all, 60, 22)
+		all:SetText('All')
+		all:SetScript('OnClick', function()
+			db().accts_off = {}
+			fill_chars()
+			chars_label()
+			draw()
+		end)
+		w.rows = {}
+		w:SetScript('OnShow', function() fill_chars() end)
+	end
+	if chars_window:IsShown() then chars_window:Hide() else chars_window:Show() chars_window:Raise() end
+end
+
+function M.fill_chars()
+	local w = chars_window
+	local list = accounts()
+	for i, acct in ipairs(list) do
+		local row = w.rows[i]
+		if not row then
+			row = gui.checkbox(w)
+			row:SetPoint('TOPLEFT', 10, -32 - (i - 1) * 22)
+			row.text = gui.label(w, gui.font_size.small)
+			row.text:SetPoint('LEFT', row, 'RIGHT', 6, 0)
+			row:SetScript('OnClick', function()
+				set_acct(this.acct, this:GetChecked() and true or false)
+				chars_label()
+				draw()
+			end)
+			w.rows[i] = row
+		end
+		row.acct = acct
+		row:SetChecked(acct_on(acct))
+		row.text:SetText(acct_text(acct))
+		row.text:SetTextColor(.9, .9, .9)
+		row:Show()
+		row.text:Show()
+	end
+	for i = getn(list) + 1, getn(w.rows) do w.rows[i]:Hide() w.rows[i].text:Hide() end
+	if getn(list) < 2 then
+		w.note:SetText('Only this account so far. To add your other accounts: close every WoW window, then double-click SyncLedger.bat in your Octowow folder.')
+	else
+		w.note:SetText('Other accounts are as of the last time SyncLedger.bat was run (with the game closed).')
+	end
+	local rows_h = 32 + getn(list) * 22
+	w.note:ClearAllPoints()
+	w.note:SetPoint('TOPLEFT', 10, -rows_h - 4)
+	w:SetHeight(rows_h + 4 + math.max(w.note:GetHeight() or 0, 56) + 44)
 end
 
 local function shown(s)
@@ -174,6 +340,13 @@ function aux.handle.INIT_UI()
 
 	range_buttons(frame, 4, function() return db().stats_days or 30 end,
 		function(n) db().stats_days = n draw() end)
+
+	-- characters to include: a button on the range row opens its own small window
+	chars_button = gui.button(frame, gui.font_size.small)
+	gui.set_size(chars_button, 130, 20)
+	chars_button:SetPoint('TOPLEFT', aux.frame.content, 'TOPLEFT', 4 + getn(RANGES) * 62 + 14, -6)
+	chars_button:SetScript('OnClick', function() toggle_chars() end)
+	chars_label()
 
 	-- one toggle per series: a small square filled with the colour of its bars when shown,
 	-- empty when hidden; the whole line (square and label) is clickable

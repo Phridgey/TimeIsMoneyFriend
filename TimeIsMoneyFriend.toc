@@ -44,6 +44,7 @@ tabs\search\saved.lua
 tabs\search\filter.lua
 tabs\search\frame.lua
 tabs\search\descan.lua
+tabs\search\shopscan.lua
 
 tabs\post\core.lua
 tabs\post\frame.lua

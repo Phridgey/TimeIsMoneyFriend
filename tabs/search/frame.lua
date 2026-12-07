@@ -574,8 +574,12 @@ function aux.handle.INIT_UI()
         local btn = gui.button(frame, gui.font_size.small)
         btn:SetPoint('BOTTOMRIGHT', aux.frame, 'BOTTOMRIGHT', -(5 + 60 + 5 + (gui.is_blizzard() and 80 or 60) + 5), 5)
         gui.set_size(btn, 70, 24)
-        btn:SetText('DE Scan')
+        btn:SetText('Scans')
         btn:SetFrameLevel(btn:GetFrameLevel() + 2)
-        btn:SetScript('OnClick', function() require('aux.descan').start() end)
+        -- opens the scan used last (Disenchant or Herb; each panel can switch to the other);
+        -- shift-click for the old disenchant scan that only lists what it finds
+        btn:SetScript('OnClick', function()
+            if IsShiftKeyDown() then require('aux.descan').start() else require('aux.shopscan').open_last() end
+        end)
     end
 end
