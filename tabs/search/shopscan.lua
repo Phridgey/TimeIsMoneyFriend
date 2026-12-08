@@ -146,7 +146,16 @@ end
 local run          -- the scan running now: {cfg, list, qi, page, budget, spent, ...}
 local run_gen = 0
 local pending      -- the purchase just sent: {record, group, sent}
-local recent = {}  -- auctions just bought (by signature), so one isn't bought twice
+-- the auction just bought, so it isn't bought again while the list on screen still shows it.
+-- Identical auctions (same price, size and time left) look the same, so the slot it was in
+-- and the list's state are part of it: once the list has updated, the next one is fair game.
+local recent = {}
+local list_gen = 0   -- counts auction list updates
+local function recent_key(a) return (a.search_signature or '?') .. '@' .. tostring(a.index) end
+local function is_recent(a)
+	local e = recent[recent_key(a)]
+	return e and e.gen == list_gen and GetTime() - e.t < 5
+end
 local panels = {}  -- cfg id -> panel
 
 local function at_auction_house()
@@ -158,8 +167,17 @@ local function refresh(cfg)
 	if p then p.update() end
 end
 
+-- every decision on a matching auction, for checking (aux.account_data.shopscan_log, last 300)
+local function log(text)
+	local l = aux.account_data.shopscan_log or {}
+	aux.account_data.shopscan_log = l
+	tinsert(l, format('%s %s', date('%H:%M:%S'), text))
+	while getn(l) > 300 do tremove(l, 1) end
+end
+
 local function finish(text)
 	if not run then return end
+	log('scan ended: ' .. tostring(text))
 	-- what each search read, for checking: aux.account_data.shopscan_trace
 	local t = {date('%m-%d %H:%M:%S') .. ' ' .. run.cfg.id .. ': ' .. (text or '')}
 	for i = 1, getn(run.list) do
@@ -169,6 +187,15 @@ local function finish(text)
 			c and c.read or 0, c and c.matched or 0, tostring(run.low[g.key]), c and c.other or ''))
 	end
 	aux.account_data.shopscan_trace = t
+	for i = 1, getn(run.list) do
+		local g = run.list[i]
+		local w = run.why[g.key]
+		if w then
+			aux.print(format('%s: %d %s at or under your price not bought (e.g. %s: %s; budget left %s).', run.cfg.title,
+				w.n, g.label, money.to_string(w.price, nil, true), w.text,
+				money.to_string(math.max(run.budget - run.spent, 0), nil, true)))
+		end
+	end
 	for i = 1, getn(run.list) do
 		local g = run.list[i]
 		local c = run.counts[g.key]
@@ -190,6 +217,7 @@ local start_from   -- below
 local watchdog = CreateFrame('Frame')
 watchdog:RegisterEvent('AUCTION_ITEM_LIST_UPDATE')
 watchdog:SetScript('OnEvent', function()
+	list_gen = list_gen + 1
 	if run and run.scanning then run.progress_at = GetTime() end
 end)
 local since = 0
@@ -205,6 +233,19 @@ watchdog:SetScript('OnUpdate', function()
 	start_from(run.qi, run.page)
 end)
 
+-- why an auction would not be bought, or nil if it would be
+local function why_not(r, g, a)
+	local cap = limit(r.cfg, g)
+	if not cap then return 'line off' end
+	if not a.buyout_price or a.buyout_price <= 0 then return 'no buyout' end
+	if (a.unit_buyout_price or a.buyout_price) > cap then return 'over price' end
+	if a.owner and a.owner == UnitName('player') then return 'yours' end
+	if r.spent + a.buyout_price > r.budget then return 'budget' end
+	if GetMoney() < a.buyout_price then return 'gold' end
+	local sig = a.search_signature
+	if is_recent(a) then return 'just bought' end
+end
+
 -- would this auction be bought? (price, budget, gold, not ours, not just bought)
 local function buys(r, g, a)
 	local cap = limit(r.cfg, g)
@@ -213,7 +254,7 @@ local function buys(r, g, a)
 	if a.owner and a.owner == UnitName('player') then return false end
 	if r.spent + a.buyout_price > r.budget or GetMoney() < a.buyout_price then return false end
 	local sig = a.search_signature
-	if sig and recent[sig] and GetTime() - recent[sig] < 3 then return false end
+	if is_recent(a) then return false end
 	return true
 end
 
@@ -250,17 +291,33 @@ start_from = function(qi, page)
 				end
 			end
 			if not g or not g.matches(a) then return false end
+			local reason = why_not(r, g, a)
+			log(format('%s x%s %s each (cap %s) page %s idx %s: %s  [spent %d of %d, pending %s, bid busy %s]',
+				tostring(a.name), tostring(a.aux_quantity), tostring(a.unit_buyout_price), tostring(limit(r.cfg, g)),
+				tostring(a.page), tostring(a.index), reason or 'BUY', r.spent, r.budget, tostring(pending ~= nil),
+				tostring(aux.bid_in_progress())))
 			if not buys(r, g, a) then
 				-- not bought: note the cheapest one still listed (per item / per herb)
 				local unit = a.unit_buyout_price or a.buyout_price
 				local sig = a.search_signature
 				local mine = a.owner and a.owner == UnitName('player')
-				local just_bought = sig and recent[sig] and GetTime() - recent[sig] < 3
+				local just_bought = is_recent(a)
 				if unit and unit > 0 and not mine and not just_bought then
-					if not r.low[g.key] or unit < r.low[g.key] then r.low[g.key] = unit end
+					if not r.low[g.key] or unit < r.low[g.key] then
+						r.low[g.key] = unit
+						r.low_qty[g.key] = a.aux_quantity or 1   -- the cheapest can be a big stack
+					end
 					-- cheap enough, but the budget or your gold ran short
 					local cap = limit(r.cfg, g)
-					if cap and unit <= cap then r.skipped = r.skipped + 1 end
+					if cap and unit <= cap then
+						r.skipped = r.skipped + 1
+						-- why it wasn't bought, said in chat when the scan ends
+						local why = r.spent + a.buyout_price > r.budget and 'over what is left of the budget'
+							or GetMoney() < a.buyout_price and 'more gold than you have'
+							or 'not bought'
+						r.why[g.key] = r.why[g.key] or {n = 0, text = why, price = a.buyout_price}
+						r.why[g.key].n = r.why[g.key].n + 1
+					end
 				end
 				return false
 			end
@@ -271,8 +328,8 @@ start_from = function(qi, page)
 			if r.spent + a.buyout_price > r.budget then r.skipped = r.skipped + 1 return false end
 			if GetMoney() < a.buyout_price then r.skipped = r.skipped + 1 return false end
 			local sig = a.search_signature
-			if sig and recent[sig] and GetTime() - recent[sig] < 3 then return false end
-			if sig then recent[sig] = GetTime() end
+			if is_recent(a) then return false end
+			recent[recent_key(a)] = {gen = list_gen, t = GetTime()}
 			r.spent = r.spent + a.buyout_price   -- held until the server answers
 			pending = {record = a, group = g, sent = GetTime(), run = r}
 			return true
@@ -317,7 +374,11 @@ end
 local confirm = CreateFrame('Frame')
 confirm:RegisterEvent('CHAT_MSG_SYSTEM')
 confirm:SetScript('OnEvent', function()
-	if arg1 ~= ERR_AUCTION_BID_PLACED or not pending then return end
+	if arg1 ~= ERR_AUCTION_BID_PLACED or not pending then
+		if pending and arg1 then log('server: ' .. arg1) end
+		return
+	end
+	log('server: bid accepted for ' .. tostring(pending.record.name))
 	local p = pending
 	pending = nil
 	local r = p.run
@@ -329,6 +390,7 @@ local watch = CreateFrame('Frame')
 watch:SetScript('OnUpdate', function()
 	if pending and GetTime() - pending.sent > 5 then
 		local r = pending.run
+		log('no answer for ' .. tostring(pending.record.name) .. ' after 5s: not bought')
 		r.spent = r.spent - pending.record.buyout_price   -- not bought: give the budget back
 		r.missed = r.missed + 1
 		pending = nil
@@ -353,7 +415,7 @@ local function start(cfg, budget)
 	for k in pairs(recent) do recent[k] = nil end
 	pending = nil
 	run = {cfg = cfg, list = list, budget = budget, spent = 0, bought = {}, ok = 0, missed = 0, skipped = 0,
-		low = {}, searched = {}, counts = {}}
+		low = {}, low_qty = {}, searched = {}, counts = {}, why = {}}
 	for id, p in pairs(panels) do p.update() end
 	start_from(1, 0)
 end
@@ -392,7 +454,7 @@ local function create_panel(cfg)
 	tinsert(UISpecialFrames, cfg.frame_name)
 
 	local n = getn(cfg.groups)
-	f:SetWidth(480)   -- room for "4g 69s 98c 120%" beside each price
+	f:SetWidth(510)   -- room for "4g 69s 98c  120%  x10" beside each price
 	f:SetHeight(64 + 22 + n * ROW + 30 + BOUGHT_ROWS * BOUGHT_ROW + 44)
 	f:SetPoint('TOPLEFT', aux.frame, 'TOPRIGHT', 6, 0)
 
@@ -461,7 +523,7 @@ local function create_panel(cfg)
 	-- shown once a scan has run: the cheapest one left, and that as a share of your price
 	local head3 = gui.label(f, gui.font_size.small)
 	head3:SetPoint('TOPLEFT', 338, -66)
-	head3:SetText('Lowest')
+	head3:SetText('Lowest each / % / stack')
 	head3:SetTextColor(.6, .6, .6)
 	p.head3 = head3
 
@@ -578,11 +640,17 @@ local function create_panel(cfg)
 		b.group:SetJustifyH('LEFT')
 		b.group:SetTextColor(.6, .6, .6)
 		b:SetScript('OnEnter', function()
-			if this.record then
-				GameTooltip:SetOwner(this, 'ANCHOR_LEFT')
-				GameTooltip:SetHyperlink(this.record.itemstring)
-				GameTooltip:Show()
+			local l = this.line
+			if not l then return end
+			GameTooltip:SetOwner(this, 'ANCHOR_LEFT')
+			GameTooltip:AddLine(format('%s: %d bought in %d auctions', l.group.label, l.units, l.auctions))
+			for k, rec in ipairs(l.items) do
+				if k > 15 then GameTooltip:AddLine('...', .6, .6, .6) break end
+				local qty = rec.aux_quantity or rec.count or 1
+				GameTooltip:AddDoubleLine((rec.name or '?') .. (qty > 1 and (' x' .. qty) or ''),
+					money.to_string(rec.buyout_price, nil, true), .9, .9, .9, 1, 1, 1)
 			end
+			GameTooltip:Show()
 		end)
 		b:SetScript('OnLeave', function() GameTooltip:Hide() end)
 		brows[i] = b
@@ -633,9 +701,12 @@ local function create_panel(cfg)
 				-- after (or during) a scan: the cheapest one left on the auction house
 				local low = mine.low[g.key]
 				if low and cap then
-					local pct = floor(low / cap * 100 + .5)
-					local color = pct <= 100 and '|cff40ff40' or pct <= 120 and '|cffffd100' or '|cffff6040'
-					r.default:SetText(money.to_string(low, nil, true) .. '  ' .. color .. pct .. '%|r')
+					-- over your price by even a copper never reads as 100% (it wasn't bought)
+					local pct = low <= cap and floor(low / cap * 100) or math.max(101, ceil(low / cap * 100))
+					local color = low <= cap and '|cff40ff40' or pct <= 120 and '|cffffd100' or '|cffff6040'
+					local qty = mine.low_qty[g.key] or 1
+					r.default:SetText(money.to_string(low, nil, true) .. '  ' .. color .. pct .. '%|r'
+						.. '  |cff888888x' .. qty .. '|r')
 				else
 					r.default:SetText(low and money.to_string(low, nil, true) or '-')
 				end
@@ -660,25 +731,38 @@ local function create_panel(cfg)
 		if busy and mine then go:SetText('Stop') go:Enable()
 		elseif busy then go:SetText('Other scan running') go:Disable()
 		else go:SetText('Scan & Buy') go:Enable() end
-		-- bought list
+		-- bought list: one line per kind (herb or gear line), with how many and the average
 		local bought = mine and mine.bought or {}
-		local count = getn(bought)
+		local lines, by_key = {}, {}
+		for _, item in ipairs(bought) do
+			local key = item.group.key
+			local l = by_key[key]
+			if not l then
+				l = {group = item.group, record = item.record, units = 0, auctions = 0, total = 0, items = {}}
+				by_key[key] = l
+				tinsert(lines, l)
+			end
+			local qty = item.record.aux_quantity or item.record.count or 1
+			l.units = l.units + qty
+			l.auctions = l.auctions + 1
+			l.total = l.total + item.record.buyout_price
+			tinsert(l.items, item.record)
+		end
+		local count = getn(lines)
 		offset = max(0, min(offset, count - BOUGHT_ROWS))
 		for i = 1, BOUGHT_ROWS do
-			local b, item = brows[i], bought[i + offset]
-			if item then
-				local rec = item.record
-				local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[rec.quality]
-				b.record = rec
-				b.icon:SetTexture(rec.texture)
-				local qty = (rec.aux_quantity or rec.count or 1)
-				b.name:SetText((color and color.hex or '') .. (rec.name or '?') .. FONT_COLOR_CODE_CLOSE
-					.. (qty > 1 and (' x' .. qty) or ''))
-				b.price:SetText(money.to_string(rec.buyout_price, nil, true))
-				b.group:SetText(item.group.label)
+			local b, l = brows[i], lines[i + offset]
+			if l then
+				b.line = l
+				b.record = l.record
+				b.icon:SetTexture(l.record.texture)
+				local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[l.record.quality]
+				b.name:SetText((color and color.hex or '') .. l.group.label .. FONT_COLOR_CODE_CLOSE .. '  x' .. l.units)
+				b.price:SetText(money.to_string(l.total, nil, true))
+				b.group:SetText('avg ' .. money.to_string(floor(l.total / l.units + .5), nil, true) .. ' each')
 				b:Show()
 			else
-				b.record = nil
+				b.line, b.record = nil, nil
 				b:Hide()
 			end
 		end

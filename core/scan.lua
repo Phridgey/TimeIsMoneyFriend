@@ -238,11 +238,13 @@ function wait_for_list_results()
 		end
 		-- without sellers' names, still wait (up to a second) for the items themselves:
 		-- items the game hasn't seen before arrive a moment after the first update
-		if ignore_owner and last_update and GetTime() - last_update > 1 then
+		-- (local change) an update can still belong to the previous search's list (late item or
+		-- seller data); a list that doesn't fit this search's name is not this search's answer
+		if ignore_owner and last_update and GetTime() - last_update > 1 and list_fits_query() then
 			return true
 		end
 		-- short circuiting order important, owner_data_complete must be called iif an update has happened.
-		if updated and (ignore_owner and item_data_complete() or not ignore_owner and owner_data_complete()) then
+		if updated and list_fits_query() and (ignore_owner and item_data_complete() or not ignore_owner and owner_data_complete()) then
 			return true
 		end
 		updated = false
@@ -254,6 +256,19 @@ function wait_for_list_results()
 			return accept_results()
 		end
 	end)
+end
+
+-- every auction on the list has the searched name in its own name (searches by name only)
+function list_fits_query()
+	local q = get_query() and get_query().blizzard_query
+	local wanted = q and q.name
+	if not wanted or wanted == '' then return true end
+	wanted = strlower(wanted)
+	for i = 1, GetNumAuctionItems('list') do
+		local name = GetAuctionItemInfo('list', i)
+		if name and not strfind(strlower(name), wanted, 1, true) then return false end
+	end
+	return true
 end
 
 function item_data_complete()
